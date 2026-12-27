@@ -1,0 +1,975 @@
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local UIS = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local env = (getgenv and getgenv()) or _G
+if env.FPSStop then pcall(env.FPSStop) end
+
+local mode = nil
+local generation = 0
+local records = {}
+local connections = {}
+local effectFactor = 0.35
+
+local function connect(signal, fn)
+	table.insert(connections, signal:Connect(fn))
+end
+
+local rendering, originalQuality
+pcall(function()
+	rendering = settings().Rendering
+	originalQuality = rendering.QualityLevel
+end)
+
+pcall(function()
+	if setfpscap then setfpscap(120) end
+end)
+
+local function inCharacter(object)
+	local node = object.Parent
+	while node and node ~= workspace do
+		if node:IsA("Model") and node:FindFirstChildOfClass("Humanoid") then
+			return true
+		end
+		node = node.Parent
+	end
+	return false
+end
+
+local function isEffect(object)
+	return object:IsA("ParticleEmitter") or object:IsA("Trail")
+		or object:IsA("Beam") or object:IsA("Smoke")
+		or object:IsA("Fire") or object:IsA("Light")
+end
+
+local function change(object, property, fn)
+	records[object] = records[object] or {}
+	if records[object][property] == nil then
+		records[object][property] = object[property]
+	end
+	local original = records[object][property]
+	pcall(function()
+		object[property] = fn(original)
+	end)
+end
+
+local function scaleSequence(sequence, factor)
+	local points = {}
+	for _, k in ipairs(sequence.Keypoints) do
+		table.insert(points, NumberSequenceKeypoint.new(
+			k.Time, k.Value * factor, k.Envelope * factor))
+	end
+	return NumberSequence.new(points)
+end
+
+local function fadeSequence(sequence, factor)
+	local points = {}
+	for _, k in ipairs(sequence.Keypoints) do
+		table.insert(points, NumberSequenceKeypoint.new(
+			k.Time, 1 - (1 - k.Value) * factor, k.Envelope))
+	end
+	return NumberSequence.new(points)
+end
+
+local function isDust(object)
+	local name = string.lower(object.Name)
+	local parentName = object.Parent and string.lower(object.Parent.Name) or ""
+	return string.find(name, "dust") or string.find(parentName, "dust")
+end
+
+local function applyObject(object, isNew)
+	if not mode then return end
+	local character = inCharacter(object)
+	if character and not isEffect(object) then return end
+
+	local factor = effectFactor
+	if mode == "other" then
+		factor = effectFactor * 0.5
+	end
+
+	if object == Lighting then
+		change(object, "GlobalShadows", function() return false end)
+		change(object, "EnvironmentDiffuseScale", function(v) return v * 0.15 end)
+		change(object, "EnvironmentSpecularScale", function() return 0 end)
+		change(object, "Brightness", function(v) return math.min(v, 1.2) end)
+		return
+	end
+
+	if object:IsA("Terrain") then
+		change(object, "WaterWaveSize", function() return 0 end)
+		change(object, "WaterWaveSpeed", function() return 0 end)
+		change(object, "WaterReflectance", function() return 0 end)
+		change(object, "WaterTransparency", function() return 0.6 end)
+		change(object, "CastShadow", function() return false end)
+		pcall(function() object.Decoration = false end)
+		return
+	end
+
+	if not character and object:IsA("MeshPart") and mode == "other" then
+		change(object, "TextureID", function() return "" end)
+	end
+
+	if not character and object:IsA("BasePart") then
+		change(object, "CastShadow", function() return false end)
+		change(object, "Reflectance", function() return 0 end)
+		if object.Material ~= Enum.Material.Neon
+			and object.Material ~= Enum.Material.ForceField then
+			change(object, "Material", function()
+				return Enum.Material.SmoothPlastic
+			end)
+		end
+		local name = string.lower(object.Name)
+		if string.find(name, "dust") or string.find(name, "smoke")
+			or string.find(name, "particle") then
+			change(object, "Transparency", function() return 1 end)
+		end
+	end
+
+	if object:IsA("ParticleEmitter") then
+		if isDust(object) then
+			change(object, "Enabled", function() return false end)
+			change(object, "Rate", function() return 0 end)
+			pcall(function() object:Clear() end)
+			if isNew then
+				task.spawn(function()
+					for _ = 1, 3 do
+						task.wait(0.08)
+						pcall(function() object:Clear() end)
+					end
+				end)
+			end
+		else
+			change(object, "Rate", function(v) return v * factor end)
+			change(object, "Lifetime", function(v)
+				return NumberRange.new(v.Min * 0.55, v.Max * 0.55)
+			end)
+			change(object, "Size", function(v)
+				return scaleSequence(v, 0.7)
+			end)
+			change(object, "Transparency", function(v)
+				return fadeSequence(v, 0.55)
+			end)
+		end
+	elseif object:IsA("Trail") then
+		change(object, "Lifetime", function(v) return v * factor end)
+	elseif object:IsA("Beam") then
+		change(object, "Segments", function(v) return math.min(v, 2) end)
+		change(object, "Width0", function(v) return v * factor end)
+		change(object, "Width1", function(v) return v * factor end)
+	elseif object:IsA("Smoke") then
+		change(object, "Opacity", function(v) return v * factor end)
+		change(object, "Size", function(v) return v * 0.5 end)
+	elseif object:IsA("Fire") then
+		change(object, "Size", function(v) return v * factor end)
+		change(object, "Heat", function(v) return v * 0.5 end)
+	elseif not character and (object:IsA("Decal") or object:IsA("Texture")) then
+		change(object, "Transparency", function(v)
+			return math.max(v, mode == "other" and 1 or 0.9)
+		end)
+	elseif object:IsA("Light") then
+		change(object, "Shadows", function() return false end)
+		change(object, "Brightness", function(v) return v * 0.5 end)
+	elseif object:IsA("BloomEffect") or object:IsA("SunRaysEffect")
+		or object:IsA("ColorCorrectionEffect") then
+		change(object, "Enabled", function() return false end)
+	elseif object:IsA("BlurEffect") then
+		change(object, "Size", function() return 0 end)
+	elseif object:IsA("DepthOfFieldEffect") then
+		change(object, "Enabled", function() return false end)
+	elseif object:IsA("Atmosphere") then
+		change(object, "Density", function() return 0 end)
+		change(object, "Haze", function() return 0 end)
+	elseif object:IsA("Clouds") then
+		change(object, "Density", function() return 0 end)
+		change(object, "Cover", function() return 0 end)
+	elseif object:IsA("Sky") then
+		change(object, "CelestialBodiesShown", function() return false end)
+	elseif object:IsA("Highlight") and mode == "other" then
+		change(object, "Enabled", function() return false end)
+	end
+end
+
+local function restoreAll()
+	for object, properties in pairs(records) do
+		for property, value in pairs(properties) do
+			pcall(function() object[property] = value end)
+		end
+	end
+	records = {}
+end
+
+local function applyAll()
+	local myGeneration = generation
+	applyObject(Lighting)
+	applyObject(workspace.Terrain)
+	for _, object in ipairs(Lighting:GetChildren()) do
+		applyObject(object)
+	end
+	for i, object in ipairs(workspace:GetDescendants()) do
+		if myGeneration ~= generation then return end
+		applyObject(object)
+		if i % 300 == 0 then task.wait() end
+	end
+end
+
+connect(workspace.DescendantAdded, function(object)
+	if mode then
+		task.defer(function()
+			applyObject(object, true)
+		end)
+	end
+end)
+
+connect(Lighting.ChildAdded, function(object)
+	if mode then applyObject(object, true) end
+end)
+
+-- الواجهة
+local kiraImage = "rbxassetid://6239948071"
+pcall(function()
+	local objects = game:GetObjects("rbxassetid://6239948071")
+	if objects[1] and objects[1]:IsA("Decal") then
+		kiraImage = objects[1].Texture
+	end
+end)
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "KiraFPS"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 999
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local guiParent = playerGui
+pcall(function()
+	if gethui then guiParent = gethui() end
+end)
+gui.Parent = guiParent
+
+local BLACK = Color3.fromRGB(10, 5, 8)
+local WHITE = Color3.new(1, 1, 1)
+local DIM = Color3.fromRGB(255, 205, 210)
+
+local themes = {
+	{name = "Red", main = Color3.fromRGB(70, 8, 14), accent = Color3.fromRGB(220, 25, 35)},
+	{name = "Black", main = Color3.fromRGB(18, 18, 22), accent = Color3.fromRGB(180, 180, 190)},
+	{name = "Purple", main = Color3.fromRGB(42, 12, 70), accent = Color3.fromRGB(155, 70, 255)},
+	{name = "Blue", main = Color3.fromRGB(8, 28, 70), accent = Color3.fromRGB(35, 140, 255)},
+	{name = "Green", main = Color3.fromRGB(8, 55, 32), accent = Color3.fromRGB(35, 220, 120)}
+}
+local themeIndex = 1
+local accentObjects = {}
+local mainColorObjects = {}
+
+local function create(class, parentObject, properties)
+	local object = Instance.new(class)
+	for key, value in pairs(properties) do
+		object[key] = value
+	end
+	object.Parent = parentObject
+	return object
+end
+
+local function corner(object, size)
+	create("UICorner", object, {CornerRadius = UDim.new(0, size)})
+end
+
+local function stroke(parentObject, accent)
+	local s = create("UIStroke", parentObject, {
+		Color = themes[themeIndex].accent,
+		Thickness = 1
+	})
+	if accent then table.insert(accentObjects, s) end
+	return s
+end
+
+local main = create("Frame", gui, {
+	Size = UDim2.fromOffset(560, 340),
+	Position = UDim2.new(0.5, -280, 0.5, -170),
+	BackgroundColor3 = themes[1].main,
+	BorderSizePixel = 0,
+	Active = true,
+	ClipsDescendants = true
+})
+corner(main, 12)
+stroke(main, true)
+table.insert(mainColorObjects, main)
+
+local uiScale = create("UIScale", main, {Scale = 1})
+
+local kira = create("ImageLabel", main, {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	Image = kiraImage,
+	ScaleType = Enum.ScaleType.Crop,
+	ImageTransparency = 0.25,
+	ZIndex = 1
+})
+
+local shade = create("Frame", main, {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundColor3 = themes[1].main,
+	BackgroundTransparency = 0.35,
+	BorderSizePixel = 0,
+	ZIndex = 2
+})
+table.insert(mainColorObjects, shade)
+
+local topBar = create("TextButton", main, {
+	Size = UDim2.new(1, 0, 0, 44),
+	BackgroundColor3 = BLACK,
+	BackgroundTransparency = 0.3,
+	AutoButtonColor = false,
+	Text = "",
+	ZIndex = 5
+})
+
+create("TextLabel", topBar, {
+	Size = UDim2.fromOffset(100, 44),
+	Position = UDim2.fromOffset(14, 0),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.GothamBlack,
+	TextSize = 21,
+	TextColor3 = WHITE,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Text = "KIRA",
+	ZIndex = 6
+})
+
+local subtitle = create("TextLabel", topBar, {
+	Size = UDim2.fromOffset(180, 44),
+	Position = UDim2.fromOffset(82, 2),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.GothamBold,
+	TextSize = 11,
+	TextColor3 = themes[1].accent,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Text = "DEATH NOTE  •  FPS",
+	ZIndex = 6
+})
+table.insert(accentObjects, subtitle)
+
+local fpsLabel = create("TextLabel", topBar, {
+	Size = UDim2.fromOffset(110, 44),
+	Position = UDim2.new(1, -160, 0, 0),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.GothamBlack,
+	TextSize = 15,
+	TextColor3 = WHITE,
+	Text = "FPS: --",
+	ZIndex = 6
+})
+
+local close = create("TextButton", topBar, {
+	Size = UDim2.fromOffset(32, 28),
+	Position = UDim2.new(1, -40, 0, 8),
+	BackgroundColor3 = themes[1].accent,
+	Font = Enum.Font.GothamBlack,
+	TextSize = 14,
+	TextColor3 = WHITE,
+	Text = "X",
+	ZIndex = 7
+})
+corner(close, 7)
+table.insert(accentObjects, close)
+
+local sidebar = create("Frame", main, {
+	Size = UDim2.fromOffset(122, 296),
+	Position = UDim2.fromOffset(0, 44),
+	BackgroundColor3 = BLACK,
+	BackgroundTransparency = 0.45,
+	BorderSizePixel = 0,
+	ZIndex = 4
+})
+
+local pages = {}
+local sideButtons = {}
+
+local function makePage(name)
+	local page = create("Frame", main, {
+		Size = UDim2.fromOffset(424, 296),
+		Position = UDim2.fromOffset(136, 44),
+		BackgroundTransparency = 1,
+		Visible = false,
+		ZIndex = 5
+	})
+	pages[name] = page
+	return page
+end
+
+local fpsPage = makePage("fps")
+local customPage = makePage("custom")
+local aiPage = makePage("ai")
+fpsPage.Visible = true
+
+local function showPage(name)
+	for pageName, page in pairs(pages) do
+		page.Visible = pageName == name
+	end
+	for buttonName, button in pairs(sideButtons) do
+		button.BackgroundTransparency = buttonName == name and 0.05 or 0.4
+		button.TextColor3 = buttonName == name and WHITE or DIM
+	end
+end
+
+local function makeSide(text, y, pageName)
+	local button = create("TextButton", sidebar, {
+		Size = UDim2.fromOffset(106, 38),
+		Position = UDim2.fromOffset(8, y),
+		BackgroundColor3 = BLACK,
+		BackgroundTransparency = 0.4,
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		TextColor3 = DIM,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = "   " .. text,
+		ZIndex = 6
+	})
+	corner(button, 8)
+	sideButtons[pageName] = button
+	connect(button.MouseButton1Click, function()
+		showPage(pageName)
+	end)
+	return button
+end
+
+makeSide("FPS Boost", 14, "fps")
+makeSide("Customize", 60, "custom")
+makeSide("AI Chat", 106, "ai")
+
+create("TextLabel", sidebar, {
+	Size = UDim2.fromOffset(106, 54),
+	Position = UDim2.fromOffset(8, 225),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.Gotham,
+	TextSize = 11,
+	TextColor3 = DIM,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	TextYAlignment = Enum.TextYAlignment.Top,
+	Text = "Strong FPS\nDust removed\nCharacters safe",
+	ZIndex = 6
+})
+
+local function pageTitle(page, text, sub)
+	create("TextLabel", page, {
+		Size = UDim2.fromOffset(396, 26),
+		Position = UDim2.fromOffset(8, 10),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBlack,
+		TextSize = 17,
+		TextColor3 = WHITE,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = "|  " .. text,
+		ZIndex = 6
+	})
+	create("TextLabel", page, {
+		Size = UDim2.fromOffset(396, 20),
+		Position = UDim2.fromOffset(8, 36),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Gotham,
+		TextSize = 11,
+		TextColor3 = DIM,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = sub,
+		ZIndex = 6
+	})
+end
+
+pageTitle(fpsPage, "FPS Settings", "Stronger now. Fruit and style effects stay visible, but much lighter.")
+pageTitle(customPage, "Customize", "Change the interface however you like.")
+pageTitle(aiPage, "AI Chat", "Ask me about islands, FPS, colors, size or effects.")
+
+local switches = {}
+
+local function makeSwitchRow(text, y, modeName)
+	local row = create("TextButton", fpsPage, {
+		Size = UDim2.fromOffset(396, 54),
+		Position = UDim2.fromOffset(8, y),
+		BackgroundColor3 = BLACK,
+		BackgroundTransparency = 0.35,
+		Text = "",
+		ZIndex = 6
+	})
+	corner(row, 10)
+	stroke(row, true)
+
+	create("TextLabel", row, {
+		Size = UDim2.fromOffset(280, 54),
+		Position = UDim2.fromOffset(16, 0),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold,
+		TextSize = 15,
+		TextColor3 = WHITE,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = text,
+		ZIndex = 7
+	})
+
+	local pill = create("Frame", row, {
+		Size = UDim2.fromOffset(46, 24),
+		Position = UDim2.new(1, -62, 0.5, -12),
+		BackgroundColor3 = Color3.fromRGB(80, 60, 65),
+		BorderSizePixel = 0,
+		ZIndex = 7
+	})
+	corner(pill, 12)
+
+	local knob = create("Frame", pill, {
+		Size = UDim2.fromOffset(20, 20),
+		Position = UDim2.fromOffset(2, 2),
+		BackgroundColor3 = WHITE,
+		BorderSizePixel = 0,
+		ZIndex = 8
+	})
+	corner(knob, 10)
+
+	switches[modeName] = {pill = pill, knob = knob}
+	return row
+end
+
+local bloxRow = makeSwitchRow("Blox Fruits Mode", 68, "blox")
+local otherRow = makeSwitchRow("Other Maps Mode", 134, "other")
+
+local islandLabel = create("TextLabel", fpsPage, {
+	Size = UDim2.fromOffset(396, 44),
+	Position = UDim2.fromOffset(8, 202),
+	BackgroundColor3 = BLACK,
+	BackgroundTransparency = 0.25,
+	Font = Enum.Font.GothamBold,
+	TextSize = 14,
+	TextColor3 = WHITE,
+	Text = "Best Island: ...",
+	ZIndex = 6
+})
+corner(islandLabel, 10)
+stroke(islandLabel, true)
+
+local function updateSwitches()
+	for name, switch in pairs(switches) do
+		local on = mode == name
+		switch.pill.BackgroundColor3 = on and themes[themeIndex].accent
+			or Color3.fromRGB(80, 60, 65)
+		switch.knob.Position = UDim2.fromOffset(on and 24 or 2, 2)
+	end
+end
+
+local function setMode(newMode)
+	generation += 1
+	restoreAll()
+
+	if mode == newMode then
+		mode = nil
+	else
+		mode = newMode
+	end
+
+	if rendering then
+		pcall(function()
+			rendering.QualityLevel = mode and Enum.QualityLevel.Level01
+				or originalQuality
+		end)
+	end
+
+	updateSwitches()
+	if mode then
+		task.spawn(applyAll)
+	end
+end
+
+connect(bloxRow.MouseButton1Click, function() setMode("blox") end)
+connect(otherRow.MouseButton1Click, function() setMode("other") end)
+
+-- التخصيص
+local customValues = {}
+
+local function makeCustomRow(text, y, key)
+	local row = create("TextButton", customPage, {
+		Size = UDim2.fromOffset(396, 42),
+		Position = UDim2.fromOffset(8, y),
+		BackgroundColor3 = BLACK,
+		BackgroundTransparency = 0.35,
+		Text = "",
+		ZIndex = 6
+	})
+	corner(row, 10)
+	stroke(row, true)
+
+	create("TextLabel", row, {
+		Size = UDim2.fromOffset(230, 42),
+		Position = UDim2.fromOffset(16, 0),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold,
+		TextSize = 14,
+		TextColor3 = WHITE,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Text = text,
+		ZIndex = 7
+	})
+
+	local value = create("TextLabel", row, {
+		Size = UDim2.fromOffset(130, 42),
+		Position = UDim2.new(1, -146, 0, 0),
+		BackgroundTransparency = 1,
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		TextColor3 = DIM,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Text = "",
+		ZIndex = 7
+	})
+
+	customValues[key] = value
+	return row
+end
+
+local themeRow = makeCustomRow("Theme Color", 64, "theme")
+local sizeRow = makeCustomRow("Interface Size", 112, "size")
+local transparencyRow = makeCustomRow("Transparency", 160, "transparency")
+local kiraRow = makeCustomRow("Kira Picture", 208, "kira")
+local effectsRow = makeCustomRow("Effects Strength", 256, "effects")
+
+local uiSize = 1
+local uiTransparency = 0.35
+
+local function applyTheme()
+	local theme = themes[themeIndex]
+	for _, object in ipairs(mainColorObjects) do
+		object.BackgroundColor3 = theme.main
+	end
+	for _, object in ipairs(accentObjects) do
+		if object:IsA("UIStroke") then
+			object.Color = theme.accent
+		elseif object:IsA("TextLabel") then
+			object.TextColor3 = theme.accent
+		else
+			object.BackgroundColor3 = theme.accent
+		end
+	end
+	customValues.theme.Text = theme.name
+	updateSwitches()
+end
+
+local function refreshCustom()
+	customValues.size.Text = math.floor(uiSize * 100) .. "%"
+	customValues.transparency.Text = math.floor(uiTransparency * 100) .. "%"
+	customValues.kira.Text = kira.Visible and "ON" or "OFF"
+	customValues.effects.Text = math.floor(effectFactor * 100) .. "%"
+end
+
+connect(themeRow.MouseButton1Click, function()
+	themeIndex = themeIndex % #themes + 1
+	applyTheme()
+end)
+
+connect(sizeRow.MouseButton1Click, function()
+	uiSize += 0.1
+	if uiSize > 1.2 then uiSize = 0.8 end
+	uiScale.Scale = uiSize
+	refreshCustom()
+end)
+
+connect(transparencyRow.MouseButton1Click, function()
+	uiTransparency += 0.15
+	if uiTransparency > 0.8 then uiTransparency = 0.1 end
+	shade.BackgroundTransparency = uiTransparency
+	refreshCustom()
+end)
+
+connect(kiraRow.MouseButton1Click, function()
+	kira.Visible = not kira.Visible
+	refreshCustom()
+end)
+
+connect(effectsRow.MouseButton1Click, function()
+	if effectFactor == 0.35 then
+		effectFactor = 0.5
+	elseif effectFactor == 0.5 then
+		effectFactor = 0.2
+	else
+		effectFactor = 0.35
+	end
+	refreshCustom()
+	if mode then
+		generation += 1
+		restoreAll()
+		task.spawn(applyAll)
+	end
+end)
+
+-- الجزيرة المناسبة
+local islands = {
+	{1, "Starter Island"}, {10, "Jungle"}, {30, "Pirate Village"},
+	{60, "Desert"}, {90, "Frozen Village"}, {120, "Marine Fortress"},
+	{150, "Skylands"}, {190, "Prison"}, {250, "Colosseum"},
+	{300, "Magma Village"}, {375, "Underwater City"},
+	{450, "Upper Skylands"}, {625, "Fountain City"},
+	{700, "Kingdom of Rose"}, {875, "Green Zone"},
+	{950, "Graveyard"}, {1000, "Snow Mountain"},
+	{1100, "Hot and Cold"}, {1250, "Cursed Ship"},
+	{1350, "Ice Castle"}, {1425, "Forgotten Island"},
+	{1500, "Port Town"}, {1575, "Hydra Island"},
+	{1700, "Great Tree"}, {1775, "Floating Turtle"},
+	{1975, "Haunted Castle"}, {2075, "Sea of Treats"},
+	{2450, "Tiki Outpost"}, {2600, "Submerged Island"}
+}
+
+local function getLevel()
+	local data = player:FindFirstChild("Data")
+	local stats = player:FindFirstChild("leaderstats")
+	local level = (data and data:FindFirstChild("Level"))
+		or (stats and stats:FindFirstChild("Level"))
+	return level and level.Value or nil
+end
+
+local function bestIsland()
+	local level = getLevel()
+	if not level then return nil, nil end
+	local name = islands[1][2]
+	for _, island in ipairs(islands) do
+		if level >= island[1] then name = island[2] end
+	end
+	return name, level
+end
+
+task.spawn(function()
+	while gui.Parent do
+		local name, level = bestIsland()
+		islandLabel.Text = name
+			and ("Best Island: " .. name .. "  •  Lv. " .. level)
+			or "Best Island: Level not found"
+		task.wait(2)
+	end
+end)
+
+-- المساعد
+local aiOutput = create("TextLabel", aiPage, {
+	Size = UDim2.fromOffset(396, 150),
+	Position = UDim2.fromOffset(8, 64),
+	BackgroundColor3 = BLACK,
+	BackgroundTransparency = 0.3,
+	Font = Enum.Font.Gotham,
+	TextSize = 14,
+	TextColor3 = WHITE,
+	TextWrapped = true,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	TextYAlignment = Enum.TextYAlignment.Top,
+	Text = "Kira AI: اكتب لي وش تبغى. مثال: وش الجزيرة المناسبة لي؟",
+	ZIndex = 6
+})
+corner(aiOutput, 10)
+stroke(aiOutput, true)
+create("UIPadding", aiOutput, {
+	PaddingLeft = UDim.new(0, 12),
+	PaddingRight = UDim.new(0, 12),
+	PaddingTop = UDim.new(0, 10)
+})
+
+local aiInput = create("TextBox", aiPage, {
+	Size = UDim2.fromOffset(300, 44),
+	Position = UDim2.fromOffset(8, 226),
+	BackgroundColor3 = BLACK,
+	BackgroundTransparency = 0.2,
+	Font = Enum.Font.Gotham,
+	TextSize = 14,
+	TextColor3 = WHITE,
+	PlaceholderText = "اكتب هنا...",
+	Text = "",
+	ClearTextOnFocus = false,
+	ZIndex = 6
+})
+corner(aiInput, 10)
+stroke(aiInput, true)
+
+local aiSend = create("TextButton", aiPage, {
+	Size = UDim2.fromOffset(86, 44),
+	Position = UDim2.fromOffset(318, 226),
+	BackgroundColor3 = themes[1].accent,
+	Font = Enum.Font.GothamBlack,
+	TextSize = 14,
+	TextColor3 = WHITE,
+	Text = "Send",
+	ZIndex = 6
+})
+corner(aiSend, 10)
+table.insert(accentObjects, aiSend)
+
+local function has(text, words)
+	for _, word in ipairs(words) do
+		if string.find(text, word, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function setThemeByName(name)
+	for i, theme in ipairs(themes) do
+		if theme.name == name then
+			themeIndex = i
+			applyTheme()
+			return
+		end
+	end
+end
+
+local function askAI()
+	local text = string.lower(aiInput.Text)
+	if text == "" then return end
+	aiInput.Text = ""
+
+	if has(text, {"جزيرة", "لفل", "island", "level"}) then
+		local name, level = bestIsland()
+		aiOutput.Text = name
+			and ("Kira AI: لفلك " .. level .. "، والجزيرة المناسبة لك هي " .. name .. ".")
+			or "Kira AI: ما قدرت أقرأ لفلك. تأكد إنك داخل Blox Fruits."
+	elseif has(text, {"شغل بلوكس", "blox on", "شغل fps", "شغل الفريمات"}) then
+		if mode ~= "blox" then setMode("blox") end
+		aiOutput.Text = "Kira AI: شغلت لك Blox Fruits Mode."
+	elseif has(text, {"طفي", "ايقاف", "off", "وقف"}) then
+		if mode then setMode(mode) end
+		aiOutput.Text = "Kira AI: طفيت الـ FPS Booster ورجعت الإعدادات."
+	elseif has(text, {"احمر", "أحمر", "red"}) then
+		setThemeByName("Red")
+		aiOutput.Text = "Kira AI: صار اللون أحمر."
+	elseif has(text, {"بنفسجي", "purple"}) then
+		setThemeByName("Purple")
+		aiOutput.Text = "Kira AI: صار اللون بنفسجي."
+	elseif has(text, {"ازرق", "أزرق", "blue"}) then
+		setThemeByName("Blue")
+		aiOutput.Text = "Kira AI: صار اللون أزرق."
+	elseif has(text, {"اخضر", "أخضر", "green"}) then
+		setThemeByName("Green")
+		aiOutput.Text = "Kira AI: صار اللون أخضر."
+	elseif has(text, {"اسود", "أسود", "black"}) then
+		setThemeByName("Black")
+		aiOutput.Text = "Kira AI: صار اللون أسود."
+	elseif has(text, {"كبر", "اكبر", "bigger"}) then
+		uiSize = math.min(1.2, uiSize + 0.1)
+		uiScale.Scale = uiSize
+		refreshCustom()
+		aiOutput.Text = "Kira AI: كبرت الواجهة."
+	elseif has(text, {"صغر", "اصغر", "smaller"}) then
+		uiSize = math.max(0.8, uiSize - 0.1)
+		uiScale.Scale = uiSize
+		refreshCustom()
+		aiOutput.Text = "Kira AI: صغرت الواجهة."
+	elseif has(text, {"اخف", "خفف", "تأثيرات اقل", "effects"}) then
+		effectFactor = 0.2
+		refreshCustom()
+		if mode then
+			generation += 1
+			restoreAll()
+			task.spawn(applyAll)
+		end
+		aiOutput.Text = "Kira AI: خليت التأثيرات 20% عشان FPS أعلى."
+	elseif has(text, {"مساعدة", "help", "وش تقدر"}) then
+		aiOutput.Text = "Kira AI: أقدر أقول جزيرتك، أشغل أو أطفي FPS، أغير اللون، أكبر أو أصغر الواجهة، وأخفف التأثيرات."
+	elseif has(text, {"سلام", "هلا", "hello", "hi"}) then
+		aiOutput.Text = "Kira AI: هلا. اكتب مساعدة عشان تشوف وش أقدر أسوي."
+	else
+		aiOutput.Text = "Kira AI: ما فهمت عليك. جرّب: جزيرة، شغل بلوكس، لون بنفسجي، كبر الواجهة، أو مساعدة."
+	end
+end
+
+connect(aiSend.MouseButton1Click, askAI)
+connect(aiInput.FocusLost, function(enterPressed)
+	if enterPressed then askAI() end
+end)
+
+-- التصغير على شكل Death Note
+local mini = create("TextButton", gui, {
+	Size = UDim2.fromOffset(58, 78),
+	Position = UDim2.new(0, 20, 0.5, -39),
+	BackgroundColor3 = Color3.fromRGB(8, 8, 10),
+	Font = Enum.Font.GothamBlack,
+	TextSize = 10,
+	TextColor3 = WHITE,
+	Text = "DEATH\nNOTE",
+	Visible = false,
+	ZIndex = 10
+})
+corner(mini, 5)
+stroke(mini, true)
+
+connect(close.MouseButton1Click, function()
+	main.Visible = false
+	mini.Visible = true
+end)
+
+-- السحب
+local function makeDraggable(frame, handle, onClick)
+	local dragging = false
+	local dragStart, frameStart, moved
+
+	connect(handle.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			moved = false
+			dragStart = input.Position
+			frameStart = frame.Position
+		end
+	end)
+
+	connect(UIS.InputChanged, function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+			or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			if delta.Magnitude > 5 then moved = true end
+			frame.Position = UDim2.new(
+				frameStart.X.Scale, frameStart.X.Offset + delta.X,
+				frameStart.Y.Scale, frameStart.Y.Offset + delta.Y)
+		end
+	end)
+
+	connect(UIS.InputEnded, function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch) then
+			dragging = false
+			if onClick and not moved then onClick() end
+		end
+	end)
+end
+
+makeDraggable(main, topBar)
+makeDraggable(mini, mini, function()
+	mini.Visible = false
+	main.Visible = true
+end)
+
+-- عداد FPS
+local frames = 0
+local last = os.clock()
+connect(RunService.RenderStepped, function()
+	frames += 1
+	local now = os.clock()
+	if now - last >= 0.5 then
+		fpsLabel.Text = "FPS: " .. math.floor(frames / (now - last) + 0.5)
+		frames = 0
+		last = now
+	end
+end)
+
+env.FPSStop = function()
+	generation += 1
+	restoreAll()
+	for _, connection in ipairs(connections) do
+		connection:Disconnect()
+	end
+	if rendering and originalQuality then
+		pcall(function()
+			rendering.QualityLevel = originalQuality
+		end)
+	end
+	gui:Destroy()
+end
+
+applyTheme()
+refreshCustom()
+showPage("fps")
+updateSwitches()
+print("Kira FPS Loaded")
